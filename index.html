@@ -110,6 +110,20 @@ textarea { min-height: 64px; resize: vertical; }
 .filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 select { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; min-height: 34px; max-width: 100%; }
 .panel select { background: var(--bg); min-height: 40px; width: 100%; }
+/* filtro regioni a scelta multipla */
+.regions { position: relative; }
+.regions > summary { list-style: none; cursor: pointer; font-weight: 600; font-size: 0.9rem; border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 6px 12px; min-height: 34px; display: flex; align-items: center; gap: 8px; max-width: 100%; }
+.regions > summary::-webkit-details-marker { display: none; }
+.regions > summary::after { content: "▾"; color: var(--muted); }
+.regions > summary.active { border-color: var(--accent); color: var(--accent); }
+.regions > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.regions-pop { position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; width: min(300px, calc(100vw - 32px)); max-height: 60vh; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / .18); padding: 8px; }
+.regions-actions { display: flex; gap: 6px; justify-content: space-between; padding: 2px 2px 8px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.regions-actions button { min-height: 30px; padding: 2px 10px; font-size: 0.82rem; }
+.regions-pop label { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 6px; text-transform: none; letter-spacing: 0; font-size: 0.95rem; color: var(--ink); font-weight: 500; cursor: pointer; }
+.regions-pop label:hover { background: var(--bg); }
+.regions-pop label span { margin-left: auto; color: var(--muted); font-family: var(--font-mono); font-size: 0.8rem; }
+.regions-pop input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; margin: 0; flex: 0 0 auto; accent-color: var(--accent); }
 .legend { display: flex; align-items: center; gap: 8px; font-size: 0.75rem; color: var(--muted); font-family: var(--font-mono); }
 .legend i { display: block; width: 110px; height: 8px; border-radius: 4px; background: linear-gradient(90deg, hsl(0 75% 50%), hsl(45 85% 50%), hsl(130 55% 42%)); }
 
@@ -227,7 +241,16 @@ select { font: inherit; color: var(--ink); background: var(--surface); border: 1
 
   <div class="toolbar">
     <div class="filters">
-    <select id="regionFilter" aria-label="Filtra per regione"><option value="">Tutte le regioni</option></select>
+    <details class="regions" id="regionBox">
+      <summary id="regionSummary" aria-label="Filtra per regione">Tutte le regioni</summary>
+      <div class="regions-pop">
+        <div class="regions-actions">
+          <button type="button" class="ghost" id="regAll">Mostra tutte</button>
+          <button type="button" class="ghost" id="regClose">Chiudi</button>
+        </div>
+        <div id="regionList" role="group" aria-label="Regioni"></div>
+      </div>
+    </details>
     <div class="tabs" role="group" aria-label="Filtro">
       <button type="button" data-filter="active" aria-pressed="true">In corso e in arrivo</button>
       <button type="button" data-filter="on" aria-pressed="false">Solo in corso</button>
@@ -354,7 +377,15 @@ select { font: inherit; color: var(--ink); background: var(--surface); border: 1
 
   // ---------- render ----------
   let filter = ls.get(K_FILTER, 'active');
-  let region = ls.get('mostre.region', '');
+  // regioni selezionate (vuoto = tutte); migra la scelta singola della versione precedente
+  let regions = (() => {
+    try { const v = JSON.parse(ls.get('mostre.regions', 'null')); if (Array.isArray(v)) return v.filter((x) => typeof x === 'string'); } catch (e) {}
+    const old = ls.get('mostre.region', '');
+    return old ? [old] : [];
+  })();
+  function regionKey(m) { return regionOf(m) || 'Senza regione'; }
+  function inRegions(m) { return !regions.length || regions.includes(regionKey(m)); }
+  function saveRegions() { ls.set('mostre.regions', JSON.stringify(regions)); }
   let query = '';                   // ricerca per parola chiave nei titoli (non salvata)
   let editingId = null, confirmId = null;
   // minuscole e senza accenti, così «citta» trova «Città»
@@ -374,7 +405,7 @@ select { font: inherit; color: var(--ink); background: var(--surface); border: 1
     const rows = live().map((m) => ({ m, s: stateOf(m, today) }));
     let nOn = 0, nSoon = 0, nEnding = 0;
     rows.forEach(({ m, s }) => {
-      if (region && (regionOf(m) || 'Senza regione') !== region) return;
+      if (!inRegions(m)) return;
       if (s.status === 'on') { nOn++; if (s.left <= 14) nEnding++; } if (s.status === 'soon') nSoon++;
     });
     $('nOn').textContent = nOn; $('nSoon').textContent = nSoon; $('nEnding').textContent = nEnding;
@@ -382,15 +413,27 @@ select { font: inherit; color: var(--ink); background: var(--surface); border: 1
 
     // menu regioni: solo quelle presenti, con il numero di mostre non concluse
     const counts = {};
-    rows.forEach(({ m, s }) => { const r = regionOf(m) || 'Senza regione'; counts[r] = (counts[r] || 0) + (s.status === 'ended' ? 0 : 1); });
-    const sel = $('regionFilter');
-    const names = Object.keys(counts).sort((a, b) => a === 'Senza regione' ? 1 : b === 'Senza regione' ? -1 : a.localeCompare(b, 'it'));
-    if (region && !names.includes(region)) names.push(region);
-    sel.replaceChildren(new Option('Tutte le regioni', ''));
-    names.forEach((r) => sel.append(new Option(r + ' (' + (counts[r] || 0) + ')', r)));
-    sel.value = region;
+    rows.forEach(({ m, s }) => { const r = regionKey(m); counts[r] = (counts[r] || 0) + (s.status === 'ended' ? 0 : 1); });
+    const names = Object.keys(counts);
+    regions.forEach((r) => { if (!names.includes(r)) names.push(r); });
+    names.sort((a, b) => a === 'Senza regione' ? 1 : b === 'Senza regione' ? -1 : a.localeCompare(b, 'it'));
+    const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.region : null;
+    const listEl = $('regionList');
+    listEl.replaceChildren();
+    names.forEach((r) => {
+      const lab = el('label');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.value = r; cb.dataset.region = r; cb.checked = regions.includes(r);
+      lab.append(cb, document.createTextNode(r), el('span', null, String(counts[r] || 0)));
+      listEl.append(lab);
+      if (focused === r) cb.focus({ preventScroll: true });
+    });
+    const sum = $('regionSummary');
+    sum.textContent = !regions.length ? 'Tutte le regioni' : regions.length <= 2 ? regions.join(', ') : regions.length + ' regioni';
+    sum.classList.toggle('active', regions.length > 0);
+    $('regAll').disabled = !regions.length;
 
-    const shown = rows.filter(({ m, s }) => (!region || (regionOf(m) || 'Senza regione') === region) && (filter === 'all' ? true : filter === 'on' ? s.status === 'on' : filter === 'ended' ? s.status === 'ended' : s.status !== 'ended') && matchesQuery(m));
+    const shown = rows.filter(({ m, s }) => inRegions(m) && (filter === 'all' ? true : filter === 'on' ? s.status === 'on' : filter === 'ended' ? s.status === 'ended' : s.status !== 'ended') && matchesQuery(m));
     shown.sort((a, b) => filter === 'ended' ? b.m.end.localeCompare(a.m.end) : a.m.end.localeCompare(b.m.end) || a.m.start.localeCompare(b.m.start));
     const searching = query.trim() !== '';
     $('qCount').textContent = searching ? shown.length + (shown.length === 1 ? ' risultato' : ' risultati') : '';
@@ -495,7 +538,16 @@ select { font: inherit; color: var(--ink); background: var(--surface); border: 1
   });
 
   document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => { filter = b.dataset.filter; ls.set(K_FILTER, filter); render(); }));
-  $('regionFilter').addEventListener('change', (e) => { region = e.target.value; ls.set('mostre.region', region); render(); });
+  $('regionList').addEventListener('change', (e) => {
+    const r = e.target && e.target.dataset ? e.target.dataset.region : null;
+    if (!r) return;
+    regions = e.target.checked ? regions.concat(r) : regions.filter((x) => x !== r);
+    saveRegions(); render();
+  });
+  $('regAll').onclick = () => { regions = []; saveRegions(); render(); };
+  $('regClose').onclick = () => { $('regionBox').open = false; $('regionSummary').focus(); };
+  document.addEventListener('click', (e) => { const box = $('regionBox'); if (box.open && !e.composedPath().includes(box)) box.open = false; });
+  document.addEventListener('keydown', (e) => { const box = $('regionBox'); if (e.key === 'Escape' && box.open) { box.open = false; $('regionSummary').focus(); } });
   $('q').addEventListener('input', (e) => { query = e.target.value; render(); });
   $('q').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.target.value = ''; query = ''; render(); } else if (e.key === 'Enter') e.target.blur(); });
   REGIONS.forEach((r) => $('fRegion').append(new Option(r, r)));
